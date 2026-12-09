@@ -1,0 +1,61 @@
+name: Update cask
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: macos-15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Resolve latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! VERSION="$(gh release view --repo goncaloosimoes/agora --json tagName --jq '.tagName')"; then
+            echo "No release published yet."
+            exit 0
+          fi
+          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ -n "${VERSION:-}" ]] || exit 0
+          mkdir -p "$RUNNER_TEMP/agora"
+          gh release download "v${VERSION}" --repo goncaloosimoes/agora \
+            --pattern "Agora-${VERSION}.zip" --dir "$RUNNER_TEMP/agora"
+          shasum -a 256 "$RUNNER_TEMP/agora/Agora-${VERSION}.zip" | awk '{print $1}' > "$RUNNER_TEMP/agora/sha256"
+
+      - name: Update cask
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ -n "${VERSION:-}" ]] || exit 0
+          SHA256="$(cat "$RUNNER_TEMP/agora/sha256")"
+          VERSION="$VERSION" SHA256="$SHA256" perl -0pi -e '
+            s{^  version ".*"$}{  version "$ENV{VERSION}"}m;
+            s{^  sha256 ".*"$}{  sha256 "$ENV{SHA256}"}m;
+          ' Casks/agora.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/agora.rb
+          if git diff --cached --quiet; then
+            echo "Cask already up to date."
+            exit 0
+          fi
+          git commit -m "Update Agora to ${VERSION}"
+          git push
